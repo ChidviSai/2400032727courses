@@ -1,7 +1,7 @@
 export const SAMPLE_STUDENTS = [
-  { id: "s101", name: "chidvi", password: "1" },
-  { id: "s102", name: "praveen", password: "2" },
-  { id: "s103", name: "praveen", password: "2" }
+  { id: "2400032210", name: "lokesh", password: "1" },
+  { id: "2400032727", name: "chidvi", password: "2" },
+  { id: "2400040266", name: "ramana", password: "3" }
 
 ];
 export const SAMPLE_ADMINS = [
