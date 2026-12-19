@@ -1,12 +1,36 @@
-# React + Vite
+# Course Registration Platform
 
-This template provides a minimal setup to get React working in Vite with HMR and some ESLint rules.
+A React and Vite course registration app with an Express API and MySQL persistence. It supports student login and course registration, saved drafts and submissions, and admin course and registration management.
 
-Currently, two official plugins are available:
+## Requirements
 
-- [@vitejs/plugin-react](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react) uses [Babel](https://babeljs.io/) for Fast Refresh
-- [@vitejs/plugin-react-swc](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react-swc) uses [SWC](https://swc.rs/) for Fast Refresh
+- Node.js and npm
+- MySQL Server and MySQL Workbench
 
-## Expanding the ESLint configuration
+## Database setup
 
-If you are developing a production application, we recommend using TypeScript with type-aware lint rules enabled. Check out the [TS template](https://github.com/vitejs/vite/tree/main/packages/create-vite/template-react-ts) for information on how to integrate TypeScript and [`typescript-eslint`](https://typescript-eslint.io) in your project.
+1. In MySQL Workbench, execute `database/course_platform.sql`. It creates the `course_registration` schema and imports the sample courses, students, admins, schedules, and instructors.
+2. The SQL file drops and recreates its tables when run. Reimporting it resets existing registrations.
+
+## API setup
+
+1. Copy `server/.env.example` to `server/.env`.
+2. Set the MySQL host, port, username, password, and a private random `JWT_SECRET` in `server/.env`.
+3. Start the API with `npm run api` (default: `http://localhost:3001`).
+
+## Frontend setup
+
+In another terminal, run `npm run dev`. Open the Vite URL shown in the terminal. Vite proxies `/api` requests to the API server.
+
+## Demo accounts
+
+The SQL seed includes three demo student logins and two admin logins. Their demo passwords are in `src/data/SampleUsers.js`; replace them before real use. On first successful login, the API upgrades a seed password to a bcrypt hash.
+
+## API routes
+
+- `GET /api/health`
+- `POST /api/auth/login`
+- `GET /api/courses`
+- `POST /api/courses`, `PUT /api/courses/:id`, `DELETE /api/courses/:id` (admin)
+- `GET /api/registrations/me`, `PUT /api/registrations/me` (signed-in user)
+- `GET /api/admin/registrations`, `GET /api/admin/registrations/:studentId`, `DELETE /api/admin/registrations/:studentId` (admin)

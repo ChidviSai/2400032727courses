@@ -13,8 +13,8 @@ import Typography from '@mui/material/Typography';
 import { FiUser, FiLock } from 'react-icons/fi';
 import AdminPanel from "./components/AdminPanel";
 import ScheduleView from "./components/ScheduleView";
-import { SAMPLE_COURSES } from "./data/SampleCourses";
-import { SAMPLE_STUDENTS, SAMPLE_ADMINS } from "./data/SampleUsers";
+import { api } from "./api";
+
 import ReCAPTCHA from "react-google-recaptcha";
 
 export default function App() {
@@ -26,7 +26,9 @@ export default function App() {
   const [selectedSection, setSelectedSection] = useState("");
   const [registeredIds, setRegisteredIds] = useState([]);
   const [selectedTeachers, setSelectedTeachers] = useState({});
-  const [courses, setCourses] = useState(SAMPLE_COURSES || []);
+  const [courses, setCourses] = useState([]);
+  const [apiError, setApiError] = useState("");
+  const [registrationLoaded, setRegistrationLoaded] = useState(false);
   const [showLogin, setShowLogin] = useState(false);
   const [loginRole, setLoginRole] = useState("");
   const [loginId, setLoginId] = useState("");
@@ -43,20 +45,40 @@ const studentId =
     : loggedInUser?.id;
 
 useEffect(() => {
-  if (studentId) {
-    localStorage.setItem(
-      `kluCourses_${studentId}`,
-      JSON.stringify({ registeredIds, selectedTeachers, submitted: submitted[studentId] })
-    );
-  }
-}, [registeredIds, selectedTeachers, submitted, studentId]);
-useEffect(() => {
-  const savedUser = JSON.parse(localStorage.getItem("kluUser"));
-  if (savedUser) {
-    setLoggedInUser(savedUser);
-    setUserRole(savedUser.role || (SAMPLE_STUDENTS.find(s => s.id === savedUser.id) ? "student" : "admin"));
+  api('/courses').then(setCourses).catch(error => setApiError(error.message));
+  const savedUser = JSON.parse(localStorage.getItem('kluUser') || 'null');
+  if (savedUser && localStorage.getItem('kluToken')) {
+    setLoggedInUser(savedUser); setUserRole(savedUser.role); loadServerData(savedUser);
   }
 }, []);
+
+async function loadServerData(user) {
+  try {
+    if (user.role === 'student') {
+      const data = await api('/registrations/me');
+      setRegisteredIds(data.courseIds); setSelectedTeachers(data.teachers);
+      setSubmitted(prev => ({ ...prev, [user.id]: data.submitted })); setRegistrationLoaded(true);
+    } else {
+      const records = await api('/admin/registrations');
+      setStudentRegistrations(Object.fromEntries(Object.entries(records).map(([id, r]) => [id, r.courseIds])));
+      setSubmitted(Object.fromEntries(Object.entries(records).map(([id, r]) => [id, r.submitted])));
+    }
+  } catch (error) { setApiError(error.message); }
+}
+
+useEffect(() => {
+  if (!studentId || !localStorage.getItem('kluToken') || impersonateRole === 'student') return;
+  api('/registrations/me').then(data => {
+    setRegisteredIds(data.courseIds); setSelectedTeachers(data.teachers);
+    setSubmitted(prev => ({ ...prev, [studentId]: data.submitted }));
+  }).catch(error => setApiError(error.message));
+}, [studentId]);
+
+useEffect(() => {
+  if (!studentId || !registrationLoaded || !localStorage.getItem('kluToken') || impersonateRole === 'student' || submitted[studentId]) return;
+  const timer = setTimeout(() => api('/registrations/me', { method:'PUT', body:JSON.stringify({ courseIds:registeredIds, teachers:selectedTeachers, submitted:false }) }).catch(error => setApiError(error.message)), 500);
+  return () => clearTimeout(timer);
+}, [studentId, registrationLoaded, registeredIds, selectedTeachers, impersonateRole, submitted]);
 
 
   // ------------------- Styles -------------------
@@ -245,54 +267,22 @@ const generateCaptcha = (length = 6) => {
     if (showLogin) generateCaptcha();
   }, [showLogin]);
 
-  const handleLogin = () => {
-  // Check CAPTCHA first
-  if (captchaInput.toUpperCase() !== captchaWord) {
-    alert("Incorrect CAPTCHA! Please try again.");
-    generateCaptcha(6); // regenerate CAPTCHA
-    return;
-  }
-
-  // CAPTCHA verified
-  setCaptchaVerified(true);
-
-  if (loginRole === "student") {
-    const student = SAMPLE_STUDENTS.find(
-      (s) => s.id === loginId && s.password === loginPassword
-    );
-    if (student) {
-      setUserRole("student");
-      setLoggedInUser(student);
-      setShowLogin(false);
-      alert(`Welcome, ${student.name}!`);
-    } else {
-      alert("Invalid Student ID or Password");
-      generateCaptcha(6); // regenerate CAPTCHA
-    }
-  } else if (loginRole === "admin") {
-    const admin = SAMPLE_ADMINS.find(
-      (a) => a.id === loginId && a.password === loginPassword
-    );
-    // Persist user in localStorage
-localStorage.setItem("kluUser", JSON.stringify(
-  loginRole === "student" ? student : admin
-));
-
-    if (admin) {
-      setUserRole("admin");
-      setLoggedInUser(admin);
-      setShowLogin(false);
-      alert(`Welcome, Admin ${admin.id}!`);
-    } else {
-      alert("Invalid Admin ID or Password");
-      generateCaptcha(6); // regenerate CAPTCHA
-    }
-  }
+  const handleLogin = async () => {
+  if (captchaInput.toUpperCase() !== captchaWord) { alert('Incorrect CAPTCHA! Please try again.'); generateCaptcha(6); return; }
+  try {
+    const result = await api('/auth/login', { method:'POST', body:JSON.stringify({ id:loginId, password:loginPassword, role:loginRole }) });
+    localStorage.setItem('kluToken', result.token); localStorage.setItem('kluUser', JSON.stringify(result.user)); setRegistrationLoaded(false);
+    setUserRole(result.user.role); setLoggedInUser(result.user); setShowLogin(false); setApiError('');
+    await loadServerData(result.user);
+    alert('Welcome, ' + (result.user.name || result.user.id) + '!');
+  } catch(error) { alert(error.message); generateCaptcha(6); }
 };
 
 
-
   const logout = () => {
+    localStorage.removeItem("kluToken");
+    localStorage.removeItem("kluUser");
+    setRegistrationLoaded(false);
     setUserRole("");
     setLoggedInUser(null);
     setImpersonateRole("");
@@ -303,26 +293,14 @@ localStorage.setItem("kluUser", JSON.stringify(
   };
 
   // ------------------- Impersonation -------------------
-  const handleImpersonateStudent = (studentId) => {
+  const handleImpersonateStudent = async (studentId) => {
     if (!studentId) return;
-
-    const studentExists = SAMPLE_STUDENTS.find((s) => s.id === studentId);
-    if (!studentExists) {
-      alert("Student ID not found");
-      return;
-    }
-
-    setImpersonatedStudentId(studentId);
-    setImpersonateRole("student");
-
-    const registrations = studentRegistrations[studentId] || [];
-    setRegisteredIds([...registrations]);
-
-    const teachers = {};
-    registrations.forEach((id) => {
-      teachers[id] = selectedTeachers[id] || "";
-    });
-    setSelectedTeachers(teachers);
+    try {
+      const data = await api('/admin/registrations/' + encodeURIComponent(studentId));
+      setImpersonatedStudentId(studentId); setImpersonateRole('student');
+      setRegisteredIds(data.courseIds); setSelectedTeachers(data.teachers);
+      setSubmitted(prev => ({ ...prev, [studentId]: data.submitted }));
+    } catch (error) { setApiError(error.message); alert(error.message); }
   };
 
   const stopImpersonate = () => {
@@ -404,24 +382,16 @@ const totalCredits = registeredIds.reduce((sum, id) => {
     });
 
     setSelectedTeachers(updatedTeachers);
-    setStudentRegistrations((prev) => ({
-      ...prev,
-      [studentId]: [...registeredIds],
-    }));
-    setSubmitted((prev) => ({ ...prev, [studentId]: true }));
-
-    alert(
-      `Submitted Courses for Student ID: ${studentId}:\n` +
-        selectedCourses
-          .map((c) => `${c.id} - ${c.name} (Teacher: ${updatedTeachers[c.id]})`)
-          .join("\n")
-    );
+    api('/registrations/me', { method:'PUT', body:JSON.stringify({ courseIds:registeredIds, teachers:updatedTeachers, submitted:true, ...(impersonateRole === 'student' ? { studentId } : {}) }) })
+      .then(() => { setStudentRegistrations(prev => ({ ...prev, [studentId]: [...registeredIds] })); setSubmitted(prev => ({ ...prev, [studentId]: true })); setApiError(''); alert(`Submitted Courses for Student ID: ${studentId}:\n` + selectedCourses.map(c => `${c.id} - ${c.name} (Teacher: ${updatedTeachers[c.id]})`).join('\n')); })
+      .catch(error => { setApiError(error.message); alert(error.message); });
   };
 
   const handleCancelRegistration = () => {
     if (!studentId) return;
     if (!window.confirm("Are you sure you want to cancel registration?")) return;
 
+    api("/registrations/me", { method:"PUT", body:JSON.stringify({ courseIds:[], teachers:{}, submitted:false, ...(impersonateRole === 'student' ? { studentId } : {}) }) }).catch(error => setApiError(error.message));
     setSubmitted((prev) => ({ ...prev, [studentId]: false }));
     setStudentRegistrations((prev) => ({ ...prev, [studentId]: [] }));
     setRegisteredIds([]);
@@ -466,6 +436,7 @@ const totalCredits = registeredIds.reduce((sum, id) => {
       }}
     >
       <div style={kluBackground}>KLU</div>
+      {apiError && <div role="alert" style={{ margin: "0 auto 16px", maxWidth: 900, padding: 12, color: "#8b1d1d", background: "#ffebee", borderRadius: 8 }}>{apiError}. Check that the API and MySQL server are running.</div>}
 
       {/* Login Buttons */}
       {!userRole && (
@@ -646,7 +617,7 @@ const totalCredits = registeredIds.reduce((sum, id) => {
       }}
     >
       <div style={{ fontSize: 20, fontWeight: "bold" }}>
-        🎓 Logged in as:{" "}
+        ðŸŽ“ Logged in as:{" "}
         {impersonateRole === "student"
           ? impersonatedStudentId
           : loggedInUser?.name || loggedInUser?.id}
@@ -785,33 +756,21 @@ const totalCredits = registeredIds.reduce((sum, id) => {
           adminName={loggedInUser?.id}
           courses={courses}
           studentRegistrations={studentRegistrations}
-          addCourse={(updater) =>
-            setCourses((prevCourses) =>
-              typeof updater === "function" ? updater(prevCourses) : [...prevCourses, updater]
-            )
-          }
-          updateCourse={(id, newData) =>
-            setCourses((prevCourses) =>
-              prevCourses.map((c) => (c.id === id ? { ...c, ...newData } : c))
-            )
-          }
-          removeCourse={(id) =>
-            setCourses((prevCourses) =>
-              prevCourses.filter((c) => c.id !== id && c.lectureId !== id)
-            )
-          }
-          removeStudentRegistrations={(studentId) => {
-            setStudentRegistrations((prev) => {
-              const updated = { ...prev };
-              delete updated[studentId];
-              return updated;
-            });
-            setSubmitted((prev) => ({ ...prev, [studentId]: false }));
-            if (studentId === impersonatedStudentId) {
-              setRegisteredIds([]);
-              setSelectedTeachers({});
-            }
-            alert(`All registrations for ${studentId} have been cancelled.`);
+          addCourse={async (course) => {
+            try { await api('/courses', { method:'POST', body:JSON.stringify(course) }); setCourses(prev => [...prev, { ...course, section:Number(course.section) }]); }
+            catch(error) { setApiError(error.message); alert(error.message); }
+          }}
+          updateCourse={async (id, course) => {
+            try { await api('/courses/' + encodeURIComponent(id), { method:'PUT', body:JSON.stringify(course) }); setCourses(prev => prev.map(c => c.id === id ? { ...c, ...course, section:Number(course.section) } : c)); }
+            catch(error) { setApiError(error.message); alert(error.message); }
+          }}
+          removeCourse={async (id) => {
+            try { await api('/courses/' + encodeURIComponent(id), { method:'DELETE' }); setCourses(prev => prev.filter(c => c.id !== id && c.lectureId !== id)); }
+            catch(error) { setApiError(error.message); alert(error.message); }
+          }}
+          removeStudentRegistrations={async (id) => {
+            try { await api('/admin/registrations/' + encodeURIComponent(id), { method:'DELETE' }); setStudentRegistrations(prev => ({ ...prev, [id]:[] })); setSubmitted(prev => ({ ...prev, [id]:false })); if(id===impersonatedStudentId){setRegisteredIds([]);setSelectedTeachers({});} }
+            catch(error) { setApiError(error.message); alert(error.message); }
           }}
           onLogout={logout}
           onImpersonateStudent={handleImpersonateStudent}
